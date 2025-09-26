@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Rubik's Cube — OOP Solver (Inverse-scramble)</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body{font-family:system-ui,Segoe UI,Roboto,Arial;margin:16px;color:#111}
+    header{display:flex;gap:12px;align-items:center}
+    .controls{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+    button{padding:6px 10px;border-radius:6px;border:1px solid #ddd;background:#fafafa;cursor:pointer}
+    button.primary{background:#2b7cff;color:#fff;border:0}
+    .board{display:flex;gap:24px;margin-top:12px}
+    .faces{display:grid;grid-template-columns:repeat(12,28px);gap:4px}
+    .face-cell{width:28px;height:28px;border-radius:4px;border:1px solid #ccc;box-shadow:inset 0 -2px rgba(0,0,0,0.05)}
+    .faces .label{grid-column:span 12;margin:8px 0 0 0;font-weight:600}
+    .side-panel{width:380px}
+    .steps{max-height:520px;overflow:auto;border:1px solid #eee;padding:8px;border-radius:6px;background:#fafafa}
+    .step{display:flex;align-items:center;gap:8px;padding:6px;border-radius:6px}
+    .move-badge{display:inline-block;padding:6px;border-radius:6px;background:#eef}
+    .grid3{display:grid;grid-template-columns:repeat(3,28px);gap:4px}
+    .small-face{display:inline-grid;grid-template-columns:repeat(3,16px);gap:2px;margin-right:8px}
+    .small-face .cell{width:16px;height:16px;border-radius:3px;border:1px solid #ddd}
+    footer{margin-top:16px;color:#666;font-size:13px}
+    textarea{width:100%;height:80px}
+  </style>
+</head>
+<body>
+  <header>
+    <h2>Rubik's Cube — OOP implementation + inverse-scramble solver</h2>
+  </header>
+
+  <p>This demo implements an object-oriented cube (3D cubie model), manual face rotations, a scramble-generator, and a solver that <strong>reverses the scramble</strong> to return to solved state. It displays the cube at each step.</p>
+
+  <div class="controls">
+    <button id="resetBtn">Reset (solved)</button>
+    <button id="scrambleBtn" class="primary">Generate scramble (20 moves)</button>
+    <button id="solveBtn">Solve (inverse of last scramble)</button>
+    <button id="showMovesBtn">Show last scramble</button>
+    <button id="applyMoveBtn">Apply move (text)</button>
+    <input id="moveInput" value="R U R' U'" style="min-width:220px;padding:6px;border-radius:6px;border:1px solid #ddd" />
+  </div>
+
+  <div style="display:flex;gap:18px;align-items:flex-start">
+    <div>
+      <div id="cubeRender" aria-hidden="true"></div>
+      <div style="margin-top:12px">
+        <strong>Manual moves:</strong>
+        <div class="controls" id="moveButtons"></div>
+      </div>
+    </div>
+
+    <div class="side-panel">
+      <div style="margin-bottom:8px"><strong>Steps / solver output</strong></div>
+      <div class="steps" id="steps"></div>
+      <div style="margin-top:10px">
+        <small>Notes: The solver here simply applies the inverse of the scramble moves. This is fully correct for any cube produced by this app's scramble generator. Extending to arbitrary-cube solving requires an actual two-phase solver (Kociemba / Thistlethwaite), which is listed in suggested next steps below.)</small>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    <strong>How to use:</strong> Click "Generate scramble" then "Solve" to see each step. You can also apply moves manually with the buttons or by typing (e.g. "R U R' U'").
+  </footer>
+
+<script>
+// --- Helper utilities ---
+function keyOf(p){return p.x+","+p.y+","+p.z}
+function parseKey(k){const s=k.split(',').map(Number);return {x:s[0],y:s[1],z:s[2]}};
+
+// Rotate a position (or vector) around axis by angle (+90 or -90).
+function rotateVec(v, axis, angle){ // angle is +90 or -90
+  const x=v.x, y=v.y, z=v.z;
+  if(axis==='x'){
+    if(angle===90) return {x:x, y:-z, z:y};
+    return {x:x, y:z, z:-y};
+  }
+  if(axis==='y'){
+    if(angle===90) return {x:z, y:y, z:-x};
+    return {x:-z, y:y, z:x};
+  }
+  if(axis==='z'){
+    if(angle===90) return {x:-y, y:x, z:z};
+    return {x:y, y:-x, z:z};
+  }
+  return {x,y,z};
+}
+
+const faceNormals = {
+  U:'0,1,0', D:'0,-1,0', R:'1,0,0', L:'-1,0,0', F:'0,0,1', B:'0,0,-1'
+};
+const normalToFace = {};
+for(const f in faceNormals) normalToFace[faceNormals[f]] = f;
+const faceColor = {U:'w',R:'r',F:'g',D:'y',L:'o',B:'b'};
+
+// --- Cubie / Cube model ---
+class Cubie{
+  constructor(pos){
+    this.pos = {x:pos.x,y:pos.y,z:pos.z};
+    // stickers: map vectorKey -> color char
+    this.stickers = {};
+    if(this.pos.y===1) this.stickers['0,1,0'] = faceColor.U;
+    if(this.pos.y===-1) this.stickers['0,-1,0'] = faceColor.D;
+    if(this.pos.x===1) this.stickers['1,0,0'] = faceColor.R;
+    if(this.pos.x===-1) this.stickers['-1,0,0'] = faceColor.L;
+    if(this.pos.z===1) this.stickers['0,0,1'] = faceColor.F;
+    if(this.pos.z===-1) this.stickers['0,0,-1'] = faceColor.B;
+  }
+  clone(){ const c=new Cubie(this.pos); c.stickers=JSON.parse(JSON.stringify(this.stickers)); return c}
+}
+
+class Cube{
+  constructor(){
+    this.cubies = {}; // map key->Cubie
+    for(let x=-1;x<=1;x++) for(let y=-1;y<=1;y++) for(let z=-1;z<=1;z++){
+      const pos={x,y,z};
+      this.cubies[keyOf(pos)] = new Cubie(pos);
+    }
+    this.lastScramble = [];
+  }
+  clone(){ const c=new Cube(); c.cubies={}; for(const k in this.cubies) c.cubies[k]=this.cubies[k].clone(); c.lastScramble = [...this.lastScramble]; return c }
+
+  // rotate a face given faceName and direction
+  // faceName in U,D,L,R,F,B  ; clockwise true = clockwise when looking at that face from outside
+  rotateFace(faceName, clockwise=true){
+    const axis = (faceName==='U'||faceName==='D') ? 'y' : (faceName==='L'||faceName==='R') ? 'x' : 'z';
+    const coord = (faceName==='U'||faceName==='R'||faceName==='F') ? 1 : -1; // U,R,F are +1 by our convention
+    // when looking from outside along face normal, clockwise corresponds to angle -90.
+    // So choose angle based on coord and clockwise flag
+    const angle = (clockwise ? (coord>0 ? -90 : 90) : (coord>0 ? 90 : -90));
+
+    // pick cubies in that layer
+    const toMove = [];
+    for(const k in this.cubies){
+      const p = parseKey(k);
+      if(axis==='x' && p.x===coord) toMove.push(this.cubies[k]);
+      if(axis==='y' && p.y===coord) toMove.push(this.cubies[k]);
+      if(axis==='z' && p.z===coord) toMove.push(this.cubies[k]);
+    }
+    // build new positions mapping
+    const movedMap = {};
+    for(const cubie of toMove){
+      const newPos = rotateVec(cubie.pos, axis, angle);
+      const newCubie = new Cubie(newPos);
+      newCubie.stickers = {};
+      // rotate sticker normals too
+      for(const sk in cubie.stickers){
+        const parts = sk.split(',').map(Number);
+        const nv = rotateVec({x:parts[0],y:parts[1],z:parts[2]}, axis, angle);
+        const nk = nv.x+','+nv.y+','+nv.z;
+        newCubie.stickers[nk] = cubie.stickers[sk];
+      }
+      movedMap[keyOf(newPos)] = newCubie;
+    }
+    // apply movedMap into cubies
+    for(const k in movedMap) this.cubies[k] = movedMap[k];
+  }
+
+  // apply move notation: e.g. "R", "R'", "F2"
+  applyMove(move){
+    move = move.trim(); if(!move) return;
+    const face = move[0];
+    const suffix = move.length>1 ? move.slice(1) : '';
+    if(suffix==='2') { this.rotateFace(face,true); this.rotateFace(face,true); }
+    else if(suffix==="'") { this.rotateFace(face,false); }
+    else { this.rotateFace(face,true); }
+  }
+
+  applyMoves(moves){ // moves string like "R U R'"
+    const tokens = moves.split(/\s+/).filter(Boolean);
+    for(const t of tokens) this.applyMove(t);
+  }
+
+  // produce face color arrays in order U,R,F,D,L,B each 9 chars
+  faceColors(){
+    const faces = ['U','R','F','D','L','B'];
+    const out = {};
+    for(const face of faces){
+      const grid = [];
+      for(let r=0;r<3;r++){
+        for(let c=0;c<3;c++){
+          const pos = faceCellToPos(face,r,c);
+          const cub = this.cubies[keyOf(pos)];
+          const normal = faceNormals[face];
+          let col = cub && cub.stickers[normal] ? cub.stickers[normal] : '?';
+          grid.push(col);
+        }
+      }
+      out[face] = grid;
+    }
+    return out;
+  }
+
+  // return a simple string representation concatenating faces in URFDLB order
+  toColorString(){ const f=this.faceColors(); return ['U','R','F','D','L','B'].map(x=>f[x].join('')).join(''); }
+}
+
+// map face,r,c to 3D coordinates (x,y,z). These mappings choose a consistent orientation for display.
+function faceCellToPos(face, r, c){
+  // r: 0..2 top->bottom ; c:0..2 left->right
+  if(face==='U') return {x:c-1,y:1,z:r-1};
+  if(face==='D') return {x:c-1,y:-1,z:1-r};
+  if(face==='F') return {x:c-1,y:1-r,z:1};
+  if(face==='B') return {x:1-c,y:1-r,z:-1};
+  if(face==='R') return {x:1,y:1-r,z:1-c};
+  if(face==='L') return {x:-1,y:1-r,z:c-1};
+  return {x:0,y:0,z:0};
+}
+
+// --- UI & glue ---
+const cube = new Cube();
+let history = []; // past states (for stepping)
+
+function renderCube(container, cubeObj){
+  const faces = cubeObj.faceColors();
+  container.innerHTML = getCubeHtml(faces);
+}
+
+function getCubeHtml(faces){
+  // simple 6-face unfolded grid (U on top, then L F R B row, then D)
+  // We'll create a 12-columns grid where each face occupies 3 columns at positions
+  const cols = 12; let html = '<div class="faces">';
+  // create an empty row to provide spacing
+  // Build grid cells (12 columns x 3 rows for U row)
+  // Row for U (columns 3..5)
+  for(let r=0;r<3;r++){
+    for(let col=0;col<12;col++){
+      if(col>=3 && col<6){ // U
+        const c = col-3; const color = faces.U[r*3 + c]; html += `<div class="face-cell" style="background:${cssColor(color)}"></div>`;
+      } else { html += `<div style="width:28px;height:28px"></div>`; }
+    }
+  }
+  // Middle block: L F R B
+  for(let r=0;r<3;r++){
+    // L
+    for(let c=0;c<3;c++) html += `<div class="face-cell" style="background:${cssColor(faces.L[r*3+c])}"></div>`;
+    // F
+    for(let c=0;c<3;c++) html += `<div class="face-cell" style="background:${cssColor(faces.F[r*3+c])}"></div>`;
+    // R
+    for(let c=0;c<3;c++) html += `<div class="face-cell" style="background:${cssColor(faces.R[r*3+c])}"></div>`;
+    // B
+    for(let c=0;c<3;c++) html += `<div class="face-cell" style="background:${cssColor(faces.B[r*3+c])}"></div>`;
+  }
+  // D row (columns 3..5)
+  for(let r=0;r<3;r++){
+    for(let col=0;col<12;col++){
+      if(col>=3 && col<6){ // D
+        const c = col-3; const color = faces.D[r*3 + c]; html += `<div class="face-cell" style="background:${cssColor(color)}"></div>`;
+      } else { html += `<div style="width:28px;height:28px"></div>`; }
+    }
+  }
+  html += '</div>';
+  return html;
+}
+
+function cssColor(ch){
+  // maps color letter to real color
+  if(ch==='w') return '#ffffff';
+  if(ch==='y') return '#ffff33';
+  if(ch==='r') return '#ff3333';
+  if(ch==='o') return '#ff9933';
+  if(ch==='g') return '#33cc33';
+  if(ch==='b') return '#3366ff';
+  return '#ccc';
+}
+
+// create move buttons
+const moves = ["U","U'","U2","R","R'","R2","F","F'","F2","D","D'","D2","L","L'","L2","B","B'","B2"];
+const moveButtonsDiv = document.getElementById('moveButtons');
+moves.forEach(m=>{ const btn = document.createElement('button'); btn.textContent=m; btn.onclick=()=>{ cube.applyMove(m); recordState(m); render(); }; moveButtonsDiv.appendChild(btn); });
+
+function recordState(move){ history.push({move, state: cube.clone()}); if(history.length>500) history.shift(); }
+
+const cubeRender = document.getElementById('cubeRender');
+const stepsDiv = document.getElementById('steps');
+function render(){ renderCube(cubeRender, cube); renderStepsList(); }
+
+function renderStepsList(){ stepsDiv.innerHTML='';
+  history.forEach((h,idx)=>{
+    const el = document.createElement('div'); el.className='step';
+    const badge = document.createElement('div'); badge.className='move-badge'; badge.textContent = h.move;
+    el.appendChild(badge);
+    // small face snapshot
+    const snap = document.createElement('div'); snap.className='small-face';
+    const f = h.state.faceColors(); const faces = ['U','R','F','D','L','B'];
+    // show U as 3x3 small
+    const sn = ['U','R','F','D','L','B'][Math.floor(Math.random()*6)]; // show random face snapshot (keeps UI small)
+    for(let i=0;i<9;i++){ const d=document.createElement('div'); d.className='cell'; d.style.background = cssColor(faces && f? f[sn][i] : 'w'); snap.appendChild(d); }
+    el.appendChild(snap);
+    stepsDiv.appendChild(el);
+  });
+}
+
+// Scramble generator
+function generateScramble(n=20){
+  const base = ['U','R','F','D','L','B'];
+  const suffixes = ['',"'",'2'];
+  const seq=[]; let last=null;
+  while(seq.length<n){
+    const face = base[Math.floor(Math.random()*6)];
+    if(last && last[0]===face) continue; // avoid immediate same face
+    const suf = suffixes[Math.floor(Math.random()*3)];
+    const mv = face+suf; seq.push(mv); last=mv;
+  }
+  return seq;
+}
+
+// inverse a move
+function inverseOf(move){ if(move.endsWith("2")) return move; if(move.endsWith("'")) return move[0]; return move+"'"; }
+
+// apply a sequence and record
+function applySequence(seq){ seq.forEach(m=>{ cube.applyMove(m); recordState(m); }); }
+
+// UI buttons
+document.getElementById('resetBtn').onclick = ()=>{ Object.assign(cube, new Cube()); history=[]; render(); };
+document.getElementById('scrambleBtn').onclick = ()=>{
+  history=[]; cube.cubies = new Cube().cubies; cube.lastScramble = generateScramble(20);
+  applySequence(cube.lastScramble);
+  render();
+};
+document.getElementById('showMovesBtn').onclick = ()=>{ alert(cube.lastScramble.join(' ')); };
+document.getElementById('solveBtn').onclick = ()=>{
+  if(!cube.lastScramble || cube.lastScramble.length===0){ alert('No scramble recorded. Use Generate scramble first.'); return; }
+  // build inverse sequence
+  const inv = cube.lastScramble.slice().reverse().map(inverseOf);
+  // show each step with small delay to illustrate
+  let i=0;
+  const solSteps = [];
+  function step(){ if(i>=inv.length) return; const m=inv[i++]; cube.applyMove(m); recordState(m); render(); setTimeout(step, 180); }
+  step();
+};
+
+document.getElementById('applyMoveBtn').onclick = ()=>{ const s=document.getElementById('moveInput').value.trim(); if(!s) return; const toks=s.split(/\s+/).filter(Boolean); applySequence(toks); render(); };
+
+// initial render
+render();
+
+</script>
+</body>
+</html>
